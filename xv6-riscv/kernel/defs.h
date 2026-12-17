@@ -1,3 +1,4 @@
+
 // clang-format off
 struct buf;
 struct context;
@@ -5,6 +6,7 @@ struct file;
 struct inode;
 struct pipe;
 struct proc;
+struct cpu;
 struct spinlock;
 struct sleeplock;
 struct stat;
@@ -22,6 +24,11 @@ void            bunpin(struct buf*);
 void            consoleinit(void);
 void            consoleintr(int);
 void            consputc(int);
+
+// printk.c
+int             printk(char*, ...);
+void            printkinit(void);
+void            panic(char*) __attribute__((noreturn));
 
 // exec.c
 int             kexec(char*, char**);
@@ -41,7 +48,7 @@ int             dirlink(struct inode*, char*, uint);
 struct inode*   dirlookup(struct inode*, char*, uint*);
 struct inode*   ialloc(uint, short);
 struct inode*   idup(struct inode*);
-void            iinit();
+void            iinit(void);
 void            ilock(struct inode*);
 void            iput(struct inode*);
 void            iunlock(struct inode*);
@@ -73,11 +80,6 @@ void            pipeclose(struct pipe*, int);
 int             piperead(struct pipe*, uint64, int);
 int             pipewrite(struct pipe*, uint64, int);
 
-// printk.c
-int             printk(char*, ...) __attribute__ ((format (printf, 1, 2)));
-void            panic(char*) __attribute__((noreturn));
-void            printkinit(void);
-
 // proc.c
 int             cpuid(void);
 void            kexit(int);
@@ -90,8 +92,11 @@ int             kkill(int);
 int             killed(struct proc*);
 void            setkilled(struct proc*);
 struct cpu*     mycpu(void);
-struct proc*    myproc();
+struct proc*    myproc(void);
 void            procinit(void);
+int             getprocesscount(void);
+int             getprocinfo(int index, uint64 addr);
+int             getprocevent(int index, int event_index, uint64 addr);
 void            scheduler(void) __attribute__((noreturn));
 void            sched(void);
 void            sleep_prepare(void*);
@@ -128,15 +133,15 @@ void*           memset(void*, int, uint);
 char*           safestrcpy(char*, const char*, int);
 int             strlen(const char*);
 int             strncmp(const char*, const char*, uint);
-char*           strncpy(char*, const char*, int);
+char*           strncpy(const char*, const char*, int);
 
 // syscall.c
 void            argint(int, int*);
 int             argstr(int, char*, int);
-void            argaddr(int, uint64 *);
+void            argaddr(int, uint64*);
 int             fetchstr(uint64, char*, int);
 int             fetchaddr(uint64, uint64*);
-void            syscall();
+void            syscall(void);
 
 // trap.c
 extern uint     ticks;
@@ -155,21 +160,22 @@ void            uartputc_sync(int);
 void            kvminit(void);
 void            kvminithart(void);
 void            kvmmap(pagetable_t, uint64, uint64, uint64, int);
+pte_t*          walk(pagetable_t, uint64, int);
+uint64          walkaddr(pagetable_t, uint64);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 uint64          uvmalloc(pagetable_t, uint64, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
-int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
 void            uvmunmap(pagetable_t, uint64, uint64, int);
+void            freewalk(pagetable_t);
+int             uvmcopy(pagetable_t, pagetable_t, uint64);
 void            uvmclear(pagetable_t, uint64);
-pte_t *         walk(pagetable_t, uint64, int);
-uint64          walkaddr(pagetable_t, uint64);
-int             copyout(pagetable_t, uint64, uint64, char *, uint64);
-int             copyin(pagetable_t, uint64, char *, uint64, uint64);
-int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
-int             ismapped(pagetable_t, uint64);
+int             copyout(pagetable_t, uint64, uint64, char*, uint64);
+int             copyin(pagetable_t, uint64, char*, uint64, uint64);
+int             copyinstr(pagetable_t, uint64, char*, uint64, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int);
+int             ismapped(pagetable_t, uint64);
 
 // plic.c
 void            plicinit(void);
@@ -179,8 +185,9 @@ void            plic_complete(int);
 
 // virtio_disk.c
 void            virtio_disk_init(void);
-void            virtio_disk_rw(struct buf *, int);
 void            virtio_disk_intr(void);
+void            virtio_disk_rw(struct buf*, int);
 
-// number of elements in fixed-size array
+// SmartOS: number of elements in an array.
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
+

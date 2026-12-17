@@ -1,3 +1,4 @@
+
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -110,3 +111,39 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// SmartOS: return the number of allocated process entries.
+uint64
+sys_getprocesscount(void)
+{
+  return getprocesscount();
+}
+
+// SmartOS: return information about a process-table entry.
+uint64
+sys_getprocinfo(void)
+{
+  int index;
+  uint64 addr;
+
+  argint(0, &index);
+  argaddr(1, &addr);
+
+  return getprocinfo(index, addr);
+}
+
+// SmartOS: retrieve one lifecycle event from a process.
+uint64
+sys_getprocevent(void)
+{
+  int index;
+  int event_index;
+  uint64 addr;
+
+  argint(0, &index);
+  argint(1, &event_index);
+  argaddr(2, &addr);
+
+  return getprocevent(index, event_index, addr);
+}
+

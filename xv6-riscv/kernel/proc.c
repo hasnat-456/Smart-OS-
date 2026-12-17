@@ -1,14 +1,39 @@
+
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "procinfo.h"
 #include "defs.h"
 
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
+
+// SmartOS: record a process lifecycle event.
+// The caller must already hold the process lock.
+static void
+record_event(struct proc *p, enum procevent event)
+{
+  int i;
+
+  // Add events while there is still available space.
+  if (p->event_count < MAX_PROC_EVENTS) {
+    p->events[p->event_count] = event;
+    p->event_count++;
+  } else {
+    // Keep the first event (CREATED) permanently.
+    // Shift only the remaining events.
+    for (i = 2; i < MAX_PROC_EVENTS; i++) {
+      p->events[i - 1] = p->events[i];
+    }
+
+    // Store the latest event at the end.
+    p->events[MAX_PROC_EVENTS - 1] = event;
+  }
+}
 
 struct proc *initproc;
 
@@ -18,17 +43,12 @@ struct spinlock pid_lock;
 extern void forkret(void);
 static void freeproc(struct proc *p);
 
-extern char trampoline[]; // trampoline.S
+extern char trampoline[];
 
-// helps ensure that wakeups of wait()ing
-// parents are not lost. helps obey the
-// memory model when using p->parent.
-// must be acquired before any p->lock.
+// Helps ensure that wakeups of wait()ing parents are not lost.
 struct spinlock wait_lock;
 
 // Allocate a page for each process's kernel stack.
-// Map it high in memory, followed by an invalid
-// guard page.
 void
 proc_mapstacks(pagetable_t kpgtbl)
 {
@@ -38,12 +58,13 @@ proc_mapstacks(pagetable_t kpgtbl)
     char *pa = kalloc();
     if (pa == 0)
       panic("kalloc");
+
     uint64 va = KSTACK((int)(p - proc));
     kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
   }
 }
 
-// initialize the proc table.
+// Initialize the proc table.
 void
 procinit(void)
 {
@@ -51,6 +72,7 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -58,9 +80,7 @@ procinit(void)
   }
 }
 
-// Must be called with interrupts disabled,
-// to prevent race with process being moved
-// to a different CPU.
+// Must be called with interrupts disabled.
 int
 cpuid()
 {
@@ -69,7 +89,6 @@ cpuid()
 }
 
 // Return this CPU's cpu struct.
-// Interrupts must be disabled.
 struct cpu *
 mycpu(void)
 {
@@ -78,7 +97,7 @@ mycpu(void)
   return c;
 }
 
-// Return the current struct proc *, or zero if none.
+// Return the current struct proc.
 struct proc *
 myproc(void)
 {
@@ -102,10 +121,7 @@ allocpid()
   return pid;
 }
 
-// Look in the process table for an UNUSED proc.
-// If found, initialize state required to run in the kernel,
-// and return with p->lock held.
-// If there are no free procs, or a memory allocation fails, return 0.
+// Allocate and initialize a process.
 static struct proc *
 allocproc(void)
 {
@@ -113,17 +129,22 @@ allocproc(void)
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
+
     if (p->state == UNUSED) {
       goto found;
     } else {
       release(&p->lock);
     }
   }
+
   return 0;
 
 found:
   p->pid = allocpid();
   p->state = USED;
+
+  // SmartOS: initialize process lifecycle history.
+  p->event_count = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -132,16 +153,16 @@ found:
     return 0;
   }
 
-  // An empty user page table.
+  // Create an empty user page table.
   p->pagetable = proc_pagetable(p);
+
   if (p->pagetable == 0) {
     freeproc(p);
     release(&p->lock);
     return 0;
   }
 
-  // Set up new context to start executing at forkret,
-  // which returns to user space.
+  // Set up new context to start executing at forkret.
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
@@ -149,17 +170,19 @@ found:
   return p;
 }
 
-// free a proc structure and the data hanging from it,
-// including user pages.
+// Free a proc structure and the data hanging from it.
 // p->lock must be held.
 static void
 freeproc(struct proc *p)
 {
   if (p->trapframe)
     kfree((void *)p->trapframe);
+
   p->trapframe = 0;
+
   if (p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
+
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
@@ -170,32 +193,25 @@ freeproc(struct proc *p)
   p->state = UNUSED;
 }
 
-// Create a user page table for a given process, with no user memory,
-// but with trampoline and trapframe pages.
+// Create a user page table for a given process.
 pagetable_t
 proc_pagetable(struct proc *p)
 {
   pagetable_t pagetable;
 
-  // An empty page table.
   pagetable = uvmcreate();
+
   if (pagetable == 0)
     return 0;
 
-  // map the trampoline code (for system call return)
-  // at the highest user virtual address.
-  // only the supervisor uses it, on the way
-  // to/from user space, so not PTE_U.
-  if (mappages(pagetable, TRAMPOLINE, PGSIZE, (uint64)trampoline,
-               PTE_R | PTE_X) < 0) {
+  if (mappages(pagetable, TRAMPOLINE, PGSIZE,
+               (uint64)trampoline, PTE_R | PTE_X) < 0) {
     uvmfree(pagetable, 0);
     return 0;
   }
 
-  // map the trapframe page just below the trampoline page, for
-  // trampoline.S.
-  if (mappages(pagetable, TRAPFRAME, PGSIZE, (uint64)(p->trapframe),
-               PTE_R | PTE_W) < 0) {
+  if (mappages(pagetable, TRAPFRAME, PGSIZE,
+               (uint64)(p->trapframe), PTE_R | PTE_W) < 0) {
     uvmunmap(pagetable, TRAMPOLINE, 1, 0);
     uvmfree(pagetable, 0);
     return 0;
@@ -204,8 +220,7 @@ proc_pagetable(struct proc *p)
   return pagetable;
 }
 
-// Free a process's page table, and free the
-// physical memory it refers to.
+// Free a process's page table.
 void
 proc_freepagetable(pagetable_t pagetable, uint64 sz)
 {
@@ -225,13 +240,18 @@ userinit(void)
 
   p->cwd = namei("/");
 
+  // SmartOS: record process creation.
+  record_event(p, EVENT_CREATED);
+
   p->state = RUNNABLE;
+
+  // SmartOS: record that the process is ready.
+  record_event(p, EVENT_READY);
 
   release(&p->lock);
 }
 
 // Grow or shrink user memory by n bytes.
-// Return 0 on success, -1 on failure.
 int
 growproc(int n)
 {
@@ -239,22 +259,24 @@ growproc(int n)
   struct proc *p = myproc();
 
   sz = p->sz;
+
   if (n > 0) {
     if (sz + n > TRAPFRAME) {
       return -1;
     }
+
     if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
   } else if (n < 0) {
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
+
   p->sz = sz;
   return 0;
 }
 
 // Create a new process, copying the parent.
-// Sets up child kernel stack to return as if from fork() system call.
 int
 kfork(void)
 {
@@ -273,18 +295,21 @@ kfork(void)
     release(&np->lock);
     return -1;
   }
+
   np->sz = p->sz;
 
-  // copy saved user registers.
+  // Copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
-  // increment reference counts on open file descriptors.
-  for (i = 0; i < NOFILE; i++)
+  // Increment reference counts on open file descriptors.
+  for (i = 0; i < NOFILE; i++) {
     if (p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+  }
+
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
@@ -298,14 +323,21 @@ kfork(void)
   release(&wait_lock);
 
   acquire(&np->lock);
+
+  // SmartOS: record child process creation.
+  record_event(np, EVENT_CREATED);
+
   np->state = RUNNABLE;
+
+  // SmartOS: record that the child is ready.
+  record_event(np, EVENT_READY);
+
   release(&np->lock);
 
   return pid;
 }
 
 // Pass p's abandoned children to init.
-// Caller must hold wait_lock.
 void
 reparent(struct proc *p)
 {
@@ -319,9 +351,7 @@ reparent(struct proc *p)
   }
 }
 
-// Exit the current process.  Does not return.
-// An exited process remains in the zombie state
-// until its parent calls wait().
+// Exit the current process. Does not return.
 void
 kexit(int status)
 {
@@ -355,17 +385,21 @@ kexit(int status)
   acquire(&p->lock);
 
   p->xstate = status;
+
+  // SmartOS: record process exit.
+  record_event(p, EVENT_EXITED);
+
   p->state = ZOMBIE;
 
   release(&wait_lock);
 
   // Jump into the scheduler, never to return.
   sched();
+
   panic("zombie exit");
 }
 
 // Wait for a child process to exit and return its pid.
-// Return -1 if this process has no children.
 int
 kwait(uint64 addr)
 {
@@ -376,42 +410,45 @@ kwait(uint64 addr)
   acquire(&wait_lock);
 
   for (;;) {
-    // Scan through table looking for exited children.
     havekids = 0;
+
     for (pp = proc; pp < &proc[NPROC]; pp++) {
       if (pp->parent == p) {
-        // make sure the child isn't still in exit() or swtch().
         acquire(&pp->lock);
 
         havekids = 1;
+
         if (pp->state == ZOMBIE) {
-          // Found one.
           pid = pp->pid;
+
           if (addr != 0 &&
-              copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
+              copyout(p->pagetable, p->sz, addr,
+                      (char *)&pp->xstate,
                       sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
             release(&wait_lock);
             return -1;
           }
+
           pp->parent = 0;
           freeproc(pp);
+
           release(&pp->lock);
           release(&wait_lock);
+
           return pid;
         }
+
         release(&pp->lock);
       }
     }
 
-    // No point waiting if we don't have any children.
     if (!havekids || killed(p)) {
       release(&wait_lock);
       return -1;
     }
 
-    // Wait for a child to exit.
-    sleep_prepare(p); //DOC: wait-sleep
+    sleep_prepare(p);
     release(&wait_lock);
     sleep();
     acquire(&wait_lock);
@@ -419,12 +456,6 @@ kwait(uint64 addr)
 }
 
 // Per-CPU process scheduler.
-// Each CPU calls scheduler() after setting itself up.
-// Scheduler never returns.  It loops, doing:
-//  - choose a process to run.
-//  - swtch to start running that process.
-//  - eventually that process transfers control
-//    via swtch back to the scheduler.
 void
 scheduler(void)
 {
@@ -432,50 +463,41 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+
   for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
     intr_on();
     intr_off();
 
     int found = 0;
+
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
+
       if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
+
+        // SmartOS: record when a process starts running.
         p->state = RUNNING;
+        record_event(p, EVENT_RUNNING);
+
         c->proc = p;
+
         swtch(&c->context, &p->context);
 
-        // Don't re-enable interrupts on release.
         mycpu()->intena = 0;
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
         c->proc = 0;
         found = 1;
       }
+
       release(&p->lock);
     }
+
     if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
     }
   }
 }
 
-// Switch to scheduler.  Must hold only p->lock
-// and have changed proc->state. Saves and restores
-// intena because intena is a property of this
-// kernel thread, not this CPU. It should
-// be proc->intena and proc->noff, but that would
-// break in the few places where a lock is held but
-// there's no process.
+// Switch to scheduler.
 void
 sched(void)
 {
@@ -484,15 +506,20 @@ sched(void)
 
   if (!holding(&p->lock))
     panic("sched p->lock");
+
   if (mycpu()->noff != 1)
     panic("sched locks");
+
   if (p->state == RUNNING)
     panic("sched RUNNING");
+
   if (intr_get())
     panic("sched interruptible");
 
   intena = mycpu()->intena;
+
   swtch(&p->context, &mycpu()->context);
+
   mycpu()->intena = intena;
 }
 
@@ -501,14 +528,20 @@ void
 yield(void)
 {
   struct proc *p = myproc();
+
   acquire(&p->lock);
+
   p->state = RUNNABLE;
+
+  // SmartOS: record that the process is ready again.
+  record_event(p, EVENT_READY);
+
   sched();
+
   release(&p->lock);
 }
 
-// A fork child's very first scheduling by scheduler()
-// will swtch to forkret.
+// A fork child's very first scheduling by scheduler().
 void
 forkret(void)
 {
@@ -516,29 +549,25 @@ forkret(void)
   static int first = 1;
   struct proc *p = myproc();
 
-  // Still holding p->lock from scheduler.
   release(&p->lock);
 
   if (first) {
     first = 0;
-
-    // File system initialization must be run in the context of a
-    // regular process (e.g., because it calls sleep), and thus cannot
-    // be run from main().
     fsinit(ROOTDEV);
 
-    // We can invoke kexec() now that file system is initialized.
-    // Put the return value (argc) of kexec into a0.
-    p->trapframe->a0 = kexec("/init", (char *[]){"/init", 0});
+    p->trapframe->a0 =
+      kexec("/init", (char *[]){"/init", 0});
+
     if (p->trapframe->a0 == -1) {
       panic("exec");
     }
   }
 
-  // return to user space, mimicing usertrap()'s return.
   prepare_return();
+
   uint64 satp = MAKE_SATP(p->pagetable);
   uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
+
   ((void (*)(uint64))trampoline_userret)(satp);
 }
 
@@ -549,25 +578,32 @@ sleep_prepare(void *chan)
   struct proc *p = myproc();
 
   acquire(&p->lock);
+
   if (chan == 0)
     panic("sleep_prepare: zero chan");
+
   p->chan = chan;
+
   release(&p->lock);
 }
 
-// Put the thread to sleep.  Assumes sleep_prepare() was called before.
-// If the channel registered by sleep_prepare() has been woken up in
-// the meantime, do not go to sleep, and instead return immediately.
+// Put the thread to sleep.
 void
 sleep(void)
 {
   struct proc *p = myproc();
 
   acquire(&p->lock);
+
   if (p->chan != 0) {
     p->state = SLEEPING;
+
+    // SmartOS: record sleeping event.
+    record_event(p, EVENT_SLEEPING);
+
     sched();
   }
+
   release(&p->lock);
 }
 
@@ -579,24 +615,23 @@ wakeup(void *chan)
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
+
     if (p->chan == chan) {
-      // If the process is waiting for wakeups on this channel,
-      // signal that the wakeup happened by clearing p->chan.
       p->chan = 0;
 
-      // If this waiting process has gotten so far as to actually
-      // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
+
+        // SmartOS: record that the process is ready again.
+        record_event(p, EVENT_READY);
       }
     }
+
     release(&p->lock);
   }
 }
 
 // Kill the process with the given pid.
-// The victim won't exit until it tries to return
-// to user space (see usertrap() in trap.c).
 int
 kkill(int pid)
 {
@@ -607,17 +642,24 @@ kkill(int pid)
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
+
     if (p->pid == pid) {
       p->killed = 1;
+
       if (p->state == SLEEPING) {
-        // Wake process from sleep().
         p->state = RUNNABLE;
+
+        // SmartOS: record that the process is ready again.
+        record_event(p, EVENT_READY);
       }
+
       release(&p->lock);
       return 0;
     }
+
     release(&p->lock);
   }
+
   return -1;
 }
 
@@ -637,16 +679,16 @@ killed(struct proc *p)
   acquire(&p->lock);
   k = p->killed;
   release(&p->lock);
+
   return k;
 }
 
-// Copy to either a user address, or kernel address,
-// depending on usr_dst.
-// Returns 0 on success, -1 on error.
+// Copy to either a user address, or kernel address.
 int
 either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
 {
   struct proc *p = myproc();
+
   if (user_dst) {
     return copyout(p->pagetable, p->sz, dst, src, len);
   } else {
@@ -655,49 +697,164 @@ either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
   }
 }
 
-// Copy from either a user address, or kernel address,
-// depending on usr_src.
-// Returns 0 on success, -1 on error.
+// Copy from either a user address, or kernel address.
 int
 either_copyin(void *dst, int user_src, uint64 src, uint64 len)
 {
   struct proc *p = myproc();
+
   if (user_src) {
-    return copyin(p->pagetable, p->sz, dst, src, len);
+    // Correct argument order: destination buffer before source address.
+    return copyin(p->pagetable, p->sz, (char *)dst, src, len);
   } else {
     memmove(dst, (char *)src, len);
     return 0;
   }
 }
 
-// Print a process listing to console.  For debugging.
-// Runs when user types ^P on console.
-// No lock to avoid wedging a stuck machine further.
+// Print a process listing to console.
 void
 procdump(void)
 {
   static char *states[] = {
-    // clang-format off
     [UNUSED]    = "unused",
     [USED]      = "used",
     [SLEEPING]  = "sleep ",
     [RUNNABLE]  = "runble",
     [RUNNING]   = "run   ",
     [ZOMBIE]    = "zombie"
-    // clang-format on
   };
+
   struct proc *p;
   char *state;
 
   printk("\n");
+
   for (p = proc; p < &proc[NPROC]; p++) {
     if (p->state == UNUSED)
       continue;
-    if (p->state >= 0 && p->state < NELEM(states) && states[p->state])
+
+    if (p->state >= 0 && p->state < NELEM(states) &&
+        states[p->state]) {
       state = states[p->state];
-    else
+    } else {
       state = "???";
+    }
+
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
 }
+
+// SmartOS: return the number of allocated process entries.
+int
+getprocesscount(void)
+{
+  struct proc *p;
+  int count = 0;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+
+    if (p->state != UNUSED) {
+      count++;
+    }
+
+    release(&p->lock);
+  }
+
+  return count;
+}
+
+// SmartOS: return information about a process-table entry.
+int
+getprocinfo(int index, uint64 addr)
+{
+  struct proc *p;
+  struct procinfo info;
+
+  // Check whether the requested process-table index is valid.
+  if (index < 0 || index >= NPROC) {
+    return -1;
+  }
+
+  p = &proc[index];
+
+  // wait_lock must be acquired before p->lock.
+  acquire(&wait_lock);
+  acquire(&p->lock);
+
+  // Check whether this process-table entry is unused.
+  if (p->state == UNUSED) {
+    release(&p->lock);
+    release(&wait_lock);
+    return 0;
+  }
+
+  // Copy process information.
+  info.pid = p->pid;
+
+  if (p->parent != 0) {
+    info.ppid = p->parent->pid;
+  } else {
+    info.ppid = 0;
+  }
+
+  info.state = p->state;
+
+  safestrcpy(info.name, p->name, sizeof(info.name));
+
+  // Release locks before copying to user memory.
+  release(&p->lock);
+  release(&wait_lock);
+
+  // Copy information to the user program.
+  if (either_copyout(1, addr, &info, sizeof(info)) < 0) {
+    return -1;
+  }
+
+  return 1;
+}
+
+// SmartOS: retrieve one lifecycle event from a process.
+int
+getprocevent(int index, int event_index, uint64 addr)
+{
+  struct proc *p;
+  struct proceventinfo info;
+
+  // Validate process-table index.
+  if (index < 0 || index >= NPROC) {
+    return -1;
+  }
+
+  // Validate event index.
+  if (event_index < 0 || event_index >= MAX_PROC_EVENTS) {
+    return -1;
+  }
+
+  p = &proc[index];
+
+  // Protect the process event history.
+  acquire(&p->lock);
+
+  // Check whether the process exists and the event is available.
+  if (p->state == UNUSED || event_index >= p->event_count) {
+    release(&p->lock);
+    return 0;
+  }
+
+  // Copy event information.
+  info.pid = p->pid;
+  info.event = p->events[event_index];
+
+  release(&p->lock);
+
+  // Copy event information to user memory.
+  if (either_copyout(1, addr, &info, sizeof(info)) < 0) {
+    return -1;
+  }
+
+  return 1;
+}
+

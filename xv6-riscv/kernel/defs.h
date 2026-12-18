@@ -1,4 +1,3 @@
-
 // clang-format off
 struct buf;
 struct context;
@@ -85,6 +84,12 @@ int             cpuid(void);
 void            kexit(int);
 int             kfork(void);
 int             growproc(int);
+
+int             setpriority(int pid, int priority);
+int             setschedpolicy(int policy);
+int             getschedstats(uint64 addr);
+void            account_sched_tick(void);
+
 void            proc_mapstacks(pagetable_t);
 pagetable_t     proc_pagetable(struct proc *);
 void            proc_freepagetable(pagetable_t, uint64);
@@ -185,9 +190,8 @@ void            plic_complete(int);
 
 // virtio_disk.c
 void            virtio_disk_init(void);
-void            virtio_disk_intr(void);
 void            virtio_disk_rw(struct buf*, int);
+void            virtio_disk_intr(void);
 
 // SmartOS: number of elements in an array.
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
-

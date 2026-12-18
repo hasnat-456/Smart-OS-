@@ -1,4 +1,3 @@
-
 #!/usr/bin/perl -w
 
 # Generate usys.S, the stubs for syscalls.
@@ -10,6 +9,7 @@ print "#include \"kernel/syscall.h\"\n";
 sub entry {
     my $prefix = "sys_";
     my $name = shift;
+
     if ($name eq "sbrk") {
         print ".global $prefix$name\n";
         print "$prefix$name:\n";
@@ -17,6 +17,7 @@ sub entry {
         print ".global $name\n";
         print "$name:\n";
     }
+
     print " li a7, SYS_${name}\n";
     print " ecall\n";
     print " ret\n";
@@ -49,4 +50,6 @@ entry("sync");
 entry("getprocesscount");
 entry("getprocinfo");
 entry("getprocevent");
-
+entry("setpriority");
+entry("setschedpolicy");
+entry("getschedstats");

@@ -1,13 +1,9 @@
-
 #define SBRK_ERROR ((char *)-1)
 
 struct stat;
-
-// SmartOS: process information structure declaration.
 struct procinfo;
-
-// SmartOS: process lifecycle event information structure declaration.
 struct proceventinfo;
+struct schedstats;
 
 // system calls
 int fork(void);
@@ -33,14 +29,13 @@ int pause(int);
 int uptime(void);
 int sync(void);
 
-// SmartOS: return the number of allocated process entries.
+// SmartOS system calls.
 int getprocesscount(void);
-
-// SmartOS: return information about a process-table entry.
 int getprocinfo(int index, struct procinfo *info);
-
-// SmartOS: retrieve one lifecycle event from a process.
 int getprocevent(int index, int event_index, struct proceventinfo *info);
+int setpriority(int pid, int priority);
+int setschedpolicy(int policy);
+int getschedstats(struct schedstats *stats);
 
 // ulib.c
 int stat(const char *, struct stat *);
@@ -64,4 +59,3 @@ void printf(const char *, ...) __attribute__((format(printf, 1, 2)));
 // umalloc.c
 void *malloc(uint);
 void free(void *);
-

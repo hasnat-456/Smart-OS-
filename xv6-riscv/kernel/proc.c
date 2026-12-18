@@ -12,6 +12,20 @@ struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
 
+// SmartOS: scheduler configuration.
+struct spinlock sched_lock;
+int sched_policy;
+
+// SmartOS: scheduler statistics and logical timer clock.
+static struct spinlock schedstats_lock;
+static uint64 sched_clock;
+static uint64 sched_dispatches;
+static uint64 sched_context_switches;
+static uint64 sched_timer_ticks;
+static uint64 sched_completed_processes;
+static uint64 sched_total_wait_ticks;
+static uint64 sched_total_turnaround_ticks;
+
 // SmartOS: record a process lifecycle event.
 // The caller must already hold the process lock.
 static void
@@ -19,20 +33,112 @@ record_event(struct proc *p, enum procevent event)
 {
   int i;
 
-  // Add events while there is still available space.
   if (p->event_count < MAX_PROC_EVENTS) {
     p->events[p->event_count] = event;
     p->event_count++;
   } else {
     // Keep the first event (CREATED) permanently.
-    // Shift only the remaining events.
     for (i = 2; i < MAX_PROC_EVENTS; i++) {
       p->events[i - 1] = p->events[i];
     }
 
-    // Store the latest event at the end.
     p->events[MAX_PROC_EVENTS - 1] = event;
   }
+}
+
+// Return the current SmartOS logical scheduling clock.
+static uint64
+sched_clock_now(void)
+{
+  uint64 now;
+
+  acquire(&schedstats_lock);
+  now = sched_clock;
+  release(&schedstats_lock);
+
+  return now;
+}
+
+// Mark a process runnable and record when it became ready.
+// The caller must hold p->lock.
+static void
+mark_ready(struct proc *p)
+{
+  p->state = RUNNABLE;
+  p->ready_tick = sched_clock_now();
+}
+
+// Record one scheduler dispatch. The caller must hold p->lock.
+static void
+record_dispatch(struct proc *p)
+{
+  uint64 now = sched_clock_now();
+
+  if (now >= p->ready_tick)
+    p->waiting_ticks += now - p->ready_tick;
+
+  p->ready_tick = now;
+
+  if (p->first_run_tick == 0)
+    p->first_run_tick = now;
+
+  acquire(&schedstats_lock);
+  sched_dispatches++;
+  release(&schedstats_lock);
+}
+
+// Count one kernel context-switch transition.
+static void
+record_context_switch(void)
+{
+  acquire(&schedstats_lock);
+  sched_context_switches++;
+  release(&schedstats_lock);
+}
+
+// Called once for each timer interrupt handled by a CPU.
+void
+account_sched_tick(void)
+{
+  struct proc *p;
+
+  acquire(&schedstats_lock);
+  sched_clock++;
+  sched_timer_ticks++;
+  release(&schedstats_lock);
+
+  p = myproc();
+  if (p != 0) {
+    acquire(&p->lock);
+    if (p->state == RUNNING)
+      p->running_ticks++;
+    release(&p->lock);
+  }
+}
+
+// Copy a consistent snapshot of system-wide scheduling statistics.
+int
+getschedstats(uint64 addr)
+{
+  struct schedstats stats;
+
+  acquire(&sched_lock);
+  stats.policy = sched_policy;
+  release(&sched_lock);
+
+  acquire(&schedstats_lock);
+  stats.dispatches = sched_dispatches;
+  stats.context_switches = sched_context_switches;
+  stats.timer_ticks = sched_timer_ticks;
+  stats.completed_processes = sched_completed_processes;
+  stats.total_wait_ticks = sched_total_wait_ticks;
+  stats.total_turnaround_ticks = sched_total_turnaround_ticks;
+  release(&schedstats_lock);
+
+  if (either_copyout(1, addr, &stats, sizeof(stats)) < 0)
+    return -1;
+
+  return 0;
 }
 
 struct proc *initproc;
@@ -56,6 +162,7 @@ proc_mapstacks(pagetable_t kpgtbl)
 
   for (p = proc; p < &proc[NPROC]; p++) {
     char *pa = kalloc();
+
     if (pa == 0)
       panic("kalloc");
 
@@ -72,6 +179,11 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+
+  // SmartOS: initialize scheduler configuration.
+  initlock(&sched_lock, "sched_lock");
+  initlock(&schedstats_lock, "schedstats_lock");
+  sched_policy = SCHED_PRIORITY;
 
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
@@ -143,8 +255,19 @@ found:
   p->pid = allocpid();
   p->state = USED;
 
+  // SmartOS: initialize CPU scheduling priority.
+  p->priority = 5;
+
   // SmartOS: initialize process lifecycle history.
   p->event_count = 0;
+
+  // SmartOS: initialize scheduling measurements.
+  p->created_tick = sched_clock_now();
+  p->ready_tick = p->created_tick;
+  p->first_run_tick = 0;
+  p->waiting_ticks = 0;
+  p->running_ticks = 0;
+  p->finish_tick = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -186,6 +309,14 @@ freeproc(struct proc *p)
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
+  p->priority = 0;
+  p->event_count = 0;
+  p->created_tick = 0;
+  p->ready_tick = 0;
+  p->first_run_tick = 0;
+  p->waiting_ticks = 0;
+  p->running_ticks = 0;
+  p->finish_tick = 0;
   p->name[0] = 0;
   p->chan = 0;
   p->killed = 0;
@@ -243,7 +374,7 @@ userinit(void)
   // SmartOS: record process creation.
   record_event(p, EVENT_CREATED);
 
-  p->state = RUNNABLE;
+  mark_ready(p);
 
   // SmartOS: record that the process is ready.
   record_event(p, EVENT_READY);
@@ -276,6 +407,50 @@ growproc(int n)
   return 0;
 }
 
+// SmartOS: change the scheduling priority of a process.
+int
+setpriority(int pid, int priority)
+{
+  struct proc *p;
+
+  // Validate the priority range.
+  if (priority < 0 || priority > 10)
+    return -1;
+
+  // Find the process using its PID.
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+
+    if (p->state != UNUSED && p->pid == pid) {
+      p->priority = priority;
+      release(&p->lock);
+      return 0;
+    }
+
+    release(&p->lock);
+  }
+
+  // Process with the given PID was not found.
+  return -1;
+}
+
+// SmartOS: change the active CPU scheduling policy.
+int
+setschedpolicy(int policy)
+{
+  // Accept only the supported scheduling policies.
+  if (policy != SCHED_BASELINE &&
+      policy != SCHED_PRIORITY)
+    return -1;
+
+  // Update the policy safely.
+  acquire(&sched_lock);
+  sched_policy = policy;
+  release(&sched_lock);
+
+  return 0;
+}
+
 // Create a new process, copying the parent.
 int
 kfork(void)
@@ -284,12 +459,10 @@ kfork(void)
   struct proc *np;
   struct proc *p = myproc();
 
-  // Allocate process.
   if ((np = allocproc()) == 0) {
     return -1;
   }
 
-  // Copy user memory from parent to child.
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
     freeproc(np);
     release(&np->lock);
@@ -298,13 +471,9 @@ kfork(void)
 
   np->sz = p->sz;
 
-  // Copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
-
-  // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
 
-  // Increment reference counts on open file descriptors.
   for (i = 0; i < NOFILE; i++) {
     if (p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
@@ -327,7 +496,7 @@ kfork(void)
   // SmartOS: record child process creation.
   record_event(np, EVENT_CREATED);
 
-  np->state = RUNNABLE;
+  mark_ready(np);
 
   // SmartOS: record that the child is ready.
   record_event(np, EVENT_READY);
@@ -360,7 +529,6 @@ kexit(int status)
   if (p == initproc)
     panic("init exiting");
 
-  // Close all open files.
   for (int fd = 0; fd < NOFILE; fd++) {
     if (p->ofile[fd]) {
       struct file *f = p->ofile[fd];
@@ -376,15 +544,22 @@ kexit(int status)
 
   acquire(&wait_lock);
 
-  // Give any children to init.
   reparent(p);
-
-  // Parent might be sleeping in wait().
   wakeup(p->parent);
 
   acquire(&p->lock);
 
   p->xstate = status;
+
+  // SmartOS: finalize this process's scheduling measurements.
+  p->finish_tick = sched_clock_now();
+
+  acquire(&schedstats_lock);
+  sched_completed_processes++;
+  sched_total_wait_ticks += p->waiting_ticks;
+  if (p->finish_tick >= p->created_tick)
+    sched_total_turnaround_ticks += p->finish_tick - p->created_tick;
+  release(&schedstats_lock);
 
   // SmartOS: record process exit.
   record_event(p, EVENT_EXITED);
@@ -393,7 +568,6 @@ kexit(int status)
 
   release(&wait_lock);
 
-  // Jump into the scheduler, never to return.
   sched();
 
   panic("zombie exit");
@@ -462,6 +636,10 @@ scheduler(void)
   struct proc *p;
   struct cpu *c = mycpu();
 
+  // Shared position for round-robin selection.
+  // Access is protected by sched_lock.
+  static int last_index = NPROC - 1;
+
   c->proc = 0;
 
   for (;;) {
@@ -469,26 +647,106 @@ scheduler(void)
     intr_off();
 
     int found = 0;
+    int policy;
 
-    for (p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
+    // Read the current scheduling policy safely.
+    acquire(&sched_lock);
+    policy = sched_policy;
 
-      if (p->state == RUNNABLE) {
+    // Original xv6 scheduler: baseline policy.
+    if (policy == SCHED_BASELINE) {
+      release(&sched_lock);
 
-        // SmartOS: record when a process starts running.
-        p->state = RUNNING;
-        record_event(p, EVENT_RUNNING);
+      for (p = proc; p < &proc[NPROC]; p++) {
+        acquire(&p->lock);
 
-        c->proc = p;
+        if (p->state == RUNNABLE) {
+          p->state = RUNNING;
+          record_dispatch(p);
 
-        swtch(&c->context, &p->context);
+          // SmartOS: record when a process starts running.
+          record_event(p, EVENT_RUNNING);
 
-        mycpu()->intena = 0;
-        c->proc = 0;
-        found = 1;
+          c->proc = p;
+
+          record_context_switch();
+          swtch(&c->context, &p->context);
+          record_context_switch();
+
+          mycpu()->intena = 0;
+          c->proc = 0;
+          found = 1;
+        }
+
+        release(&p->lock);
+      }
+    }
+
+    // SmartOS: priority-based round-robin scheduling.
+    else {
+      int best_index = -1;
+      int best_priority = -1;
+      int index;
+      int offset;
+
+      // Find the highest-priority runnable process.
+      // Start after the previously selected process.
+      for (offset = 1; offset <= NPROC; offset++) {
+        index = (last_index + offset) % NPROC;
+        p = &proc[index];
+
+        acquire(&p->lock);
+
+        if (p->state == RUNNABLE &&
+            p->priority > best_priority) {
+          best_priority = p->priority;
+          best_index = index;
+        }
+
+        release(&p->lock);
       }
 
-      release(&p->lock);
+      // Run the selected process.
+      if (best_index >= 0) {
+        p = &proc[best_index];
+
+        acquire(&p->lock);
+
+        // Check that the process is still runnable.
+        if (p->state == RUNNABLE) {
+          p->state = RUNNING;
+          record_dispatch(p);
+
+          // SmartOS: record when a process starts running.
+          record_event(p, EVENT_RUNNING);
+
+          c->proc = p;
+
+          // Update the round-robin position.
+          last_index = best_index;
+
+          // Release scheduler lock while the process runs.
+          release(&sched_lock);
+
+          record_context_switch();
+          swtch(&c->context, &p->context);
+          record_context_switch();
+
+          mycpu()->intena = 0;
+          c->proc = 0;
+          found = 1;
+
+          // SmartOS: release process lock after returning
+          // from the process context to the scheduler.
+          release(&p->lock);
+
+        } else {
+          release(&p->lock);
+          release(&sched_lock);
+        }
+      } else {
+        release(&sched_lock);
+      }
     }
 
     if (found == 0) {
@@ -531,7 +789,7 @@ yield(void)
 
   acquire(&p->lock);
 
-  p->state = RUNNABLE;
+  mark_ready(p);
 
   // SmartOS: record that the process is ready again.
   record_event(p, EVENT_READY);
@@ -620,7 +878,7 @@ wakeup(void *chan)
       p->chan = 0;
 
       if (p->state == SLEEPING) {
-        p->state = RUNNABLE;
+        mark_ready(p);
 
         // SmartOS: record that the process is ready again.
         record_event(p, EVENT_READY);
@@ -647,7 +905,7 @@ kkill(int pid)
       p->killed = 1;
 
       if (p->state == SLEEPING) {
-        p->state = RUNNABLE;
+        mark_ready(p);
 
         // SmartOS: record that the process is ready again.
         record_event(p, EVENT_READY);
@@ -704,7 +962,6 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
   struct proc *p = myproc();
 
   if (user_src) {
-    // Correct argument order: destination buffer before source address.
     return copyin(p->pagetable, p->sz, (char *)dst, src, len);
   } else {
     memmove(dst, (char *)src, len);
@@ -773,25 +1030,21 @@ getprocinfo(int index, uint64 addr)
   struct proc *p;
   struct procinfo info;
 
-  // Check whether the requested process-table index is valid.
   if (index < 0 || index >= NPROC) {
     return -1;
   }
 
   p = &proc[index];
 
-  // wait_lock must be acquired before p->lock.
   acquire(&wait_lock);
   acquire(&p->lock);
 
-  // Check whether this process-table entry is unused.
   if (p->state == UNUSED) {
     release(&p->lock);
     release(&wait_lock);
     return 0;
   }
 
-  // Copy process information.
   info.pid = p->pid;
 
   if (p->parent != 0) {
@@ -802,13 +1055,31 @@ getprocinfo(int index, uint64 addr)
 
   info.state = p->state;
 
+  // SmartOS: include process scheduling priority.
+  info.priority = p->priority;
+
   safestrcpy(info.name, p->name, sizeof(info.name));
 
-  // Release locks before copying to user memory.
+  {
+    uint64 now = sched_clock_now();
+
+    info.waiting_ticks = p->waiting_ticks;
+    if (p->state == RUNNABLE && now >= p->ready_tick)
+      info.waiting_ticks += now - p->ready_tick;
+
+    info.running_ticks = p->running_ticks;
+
+    if (p->state == ZOMBIE) {
+      info.turnaround_ticks = p->finish_tick - p->created_tick;
+    } else {
+      info.turnaround_ticks = now >= p->created_tick
+                                ? now - p->created_tick : 0;
+    }
+  }
+
   release(&p->lock);
   release(&wait_lock);
 
-  // Copy information to the user program.
   if (either_copyout(1, addr, &info, sizeof(info)) < 0) {
     return -1;
   }
@@ -823,34 +1094,28 @@ getprocevent(int index, int event_index, uint64 addr)
   struct proc *p;
   struct proceventinfo info;
 
-  // Validate process-table index.
   if (index < 0 || index >= NPROC) {
     return -1;
   }
 
-  // Validate event index.
   if (event_index < 0 || event_index >= MAX_PROC_EVENTS) {
     return -1;
   }
 
   p = &proc[index];
 
-  // Protect the process event history.
   acquire(&p->lock);
 
-  // Check whether the process exists and the event is available.
   if (p->state == UNUSED || event_index >= p->event_count) {
     release(&p->lock);
     return 0;
   }
 
-  // Copy event information.
   info.pid = p->pid;
   info.event = p->events[event_index];
 
   release(&p->lock);
 
-  // Copy event information to user memory.
   if (either_copyout(1, addr, &info, sizeof(info)) < 0) {
     return -1;
   }

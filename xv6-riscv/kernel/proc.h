@@ -1,4 +1,3 @@
-
 #include "procinfo.h"
 
 // Saved registers for kernel context switches.
@@ -23,23 +22,21 @@ struct context {
 
 // Per-CPU state.
 struct cpu {
-  struct proc *proc;      // The process running on this cpu, or null.
-  struct context context; // swtch() here to enter scheduler().
-  int noff;               // Depth of push_off() nesting.
-  int intena;             // Were interrupts enabled before push_off()?
+  struct proc *proc;
+  struct context context;
+  int noff;
+  int intena;
 };
 
 extern struct cpu cpus[NCPU];
 
-// Per-process data for the trap handling code in trampoline.S.
-// Sits in a page by itself just under the trampoline page in the
-// user page table. Not specially mapped in the kernel page table.
+// Per-process data for trap handling.
 struct trapframe {
-  /*   0 */ uint64 kernel_satp;   // kernel page table
-  /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
-  /*  16 */ uint64 kernel_trap;   // usertrap()
-  /*  24 */ uint64 epc;           // saved user program counter
-  /*  32 */ uint64 kernel_hartid; // saved kernel tp
+  /*   0 */ uint64 kernel_satp;
+  /*   8 */ uint64 kernel_sp;
+  /*  16 */ uint64 kernel_trap;
+  /*  24 */ uint64 epc;
+  /*  32 */ uint64 kernel_hartid;
   /*  40 */ uint64 ra;
   /*  48 */ uint64 sp;
   /*  56 */ uint64 gp;
@@ -75,12 +72,12 @@ struct trapframe {
 
 // SmartOS process states.
 enum procstate {
-  UNUSED,    // Process slot is empty.
-  USED,      // Process slot is allocated.
-  SLEEPING,  // Process is waiting for an event.
-  RUNNABLE,  // Process is ready to run.
-  RUNNING,   // Process is currently executing.
-  ZOMBIE     // Process has exited but has not been reaped.
+  UNUSED,
+  USED,
+  SLEEPING,
+  RUNNABLE,
+  RUNNING,
+  ZOMBIE
 };
 
 // Per-process state.
@@ -88,27 +85,38 @@ struct proc {
   struct spinlock lock;
 
   // p->lock must be held when using these:
-  enum procstate state; // Current process state.
-  void *chan;           // If non-zero, sleeping on chan.
-  int killed;           // If non-zero, have been killed.
-  int xstate;           // Exit status to be returned to parent's wait.
-  int pid;              // Process ID.
+  enum procstate state;
+  void *chan;
+  int killed;
+  int xstate;
+  int pid;
+
+  // SmartOS: CPU scheduling priority (0-10).
+  // Higher number means higher priority. Default is 5.
+  int priority;
 
   // SmartOS: process lifecycle history.
-  int event_count;                        // Number of recorded events.
-  enum procevent events[MAX_PROC_EVENTS]; // Recorded event history.
+  int event_count;
+  enum procevent events[MAX_PROC_EVENTS];
+
+  // SmartOS: scheduling measurements in logical timer ticks.
+  uint64 created_tick;
+  uint64 ready_tick;
+  uint64 first_run_tick;
+  uint64 waiting_ticks;
+  uint64 running_ticks;
+  uint64 finish_tick;
 
   // wait_lock must be held when using this:
-  struct proc *parent;  // Parent process.
+  struct proc *parent;
 
-  // These are private to the process, so p->lock need not be held.
-  uint64 kstack;               // Virtual address of the process's kernel stack.
-  uint64 sz;                   // Size of process memory (bytes).
-  pagetable_t pagetable;       // User page table.
-  struct trapframe *trapframe; // Data page for trampoline.S.
-  struct context context;      // swtch() here to run scheduler().
-  struct file *ofile[NOFILE];  // Open files.
-  struct inode *cwd;           // Current directory.
-  char name[16];               // Process name.
+  // These are private to the process.
+  uint64 kstack;
+  uint64 sz;
+  pagetable_t pagetable;
+  struct trapframe *trapframe;
+  struct context context;
+  struct file *ofile[NOFILE];
+  struct inode *cwd;
+  char name[16];
 };
-

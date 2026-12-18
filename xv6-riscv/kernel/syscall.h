@@ -1,4 +1,3 @@
-
 // System call numbers
 #define SYS_fork   1
 #define SYS_exit   2
@@ -27,4 +26,6 @@
 #define SYS_getprocesscount 23
 #define SYS_getprocinfo     24
 #define SYS_getprocevent    25
-
+#define SYS_setpriority     26
+#define SYS_setschedpolicy  27
+#define SYS_getschedstats   28

@@ -176,7 +176,8 @@ UPROGS=\
 	$U/_ipctest\
 	$U/_eventtest\
 	$U/_bankerunsafe\
-	$U/_resourcetest
+	$U/_resourcetest\
+	$U/_smartsh
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

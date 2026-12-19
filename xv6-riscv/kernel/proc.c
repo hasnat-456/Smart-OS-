@@ -904,12 +904,18 @@ kkill(int pid)
     acquire(&p->lock);
 
     if (p->pid == pid) {
-      p->killed = 1;
+      if (p->state == ZOMBIE || p->state == UNUSED) {
+        release(&p->lock);
+        return -1;
+      }
+
+      if (!p->killed) {
+        p->killed = 1;
+        record_event(p, EVENT_KILL_REQUESTED);
+      }
 
       if (p->state == SLEEPING) {
         mark_ready(p);
-
-        // SmartOS: record that the process is ready again.
         record_event(p, EVENT_READY);
       }
 

@@ -542,6 +542,9 @@ kexit(int status)
   end_op();
   p->cwd = 0;
 
+  // SmartOS: release mutexes held by this exiting process.
+  mutex_release_process(p);
+
   acquire(&wait_lock);
 
   reparent(p);
@@ -622,10 +625,7 @@ kwait(uint64 addr)
       return -1;
     }
 
-    sleep_prepare(p);
-    release(&wait_lock);
-    sleep();
-    acquire(&wait_lock);
+    sleep(p, &wait_lock);
   }
 }
 
@@ -829,40 +829,41 @@ forkret(void)
   ((void (*)(uint64))trampoline_userret)(satp);
 }
 
-// Register current process as waiting for wakeups on chan.
+// Atomically release lk and sleep on chan.
 void
-sleep_prepare(void *chan)
+sleep(void *chan, struct spinlock *lk)
 {
   struct proc *p = myproc();
-
-  acquire(&p->lock);
 
   if (chan == 0)
-    panic("sleep_prepare: zero chan");
+    panic("sleep: zero chan");
 
-  p->chan = chan;
+  if (lk == 0)
+    panic("sleep: zero lock");
 
-  release(&p->lock);
-}
-
-// Put the thread to sleep.
-void
-sleep(void)
-{
-  struct proc *p = myproc();
+  if (lk == &p->lock)
+    panic("sleep: p->lock");
 
   acquire(&p->lock);
 
-  if (p->chan != 0) {
-    p->state = SLEEPING;
+  // Release the condition lock only after acquiring p->lock.
+  release(lk);
 
-    // SmartOS: record sleeping event.
-    record_event(p, EVENT_SLEEPING);
+  p->chan = chan;
+  p->state = SLEEPING;
 
-    sched();
-  }
+  // SmartOS: record sleeping event.
+  record_event(p, EVENT_SLEEPING);
+
+  sched();
+
+  // Process has been woken up and is running again.
+  p->chan = 0;
 
   release(&p->lock);
+
+  // Reacquire the original condition lock.
+  acquire(lk);
 }
 
 // Wake up all processes sleeping on channel chan.

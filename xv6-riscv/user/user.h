@@ -1,3 +1,4 @@
+
 #define SBRK_ERROR ((char *)-1)
 
 struct stat;
@@ -37,6 +38,18 @@ int setpriority(int pid, int priority);
 int setschedpolicy(int policy);
 int getschedstats(struct schedstats *stats);
 
+// SmartOS mutex system calls.
+int mutex_create(void);
+int mutex_lock(int id);
+int mutex_unlock(int id);
+int mutex_destroy(int id);
+
+// SmartOS semaphore system calls.
+int sem_create(int initial, int maximum);
+int sem_wait(int id);
+int sem_post(int id);
+int sem_destroy(int id);
+
 // ulib.c
 int stat(const char *, struct stat *);
 char *strcpy(char *, const char *);
@@ -59,3 +72,4 @@ void printf(const char *, ...) __attribute__((format(printf, 1, 2)));
 // umalloc.c
 void *malloc(uint);
 void free(void *);
+

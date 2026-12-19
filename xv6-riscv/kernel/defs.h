@@ -80,6 +80,21 @@ int             piperead(struct pipe*, uint64, int);
 int             pipewrite(struct pipe*, uint64, int);
 
 // proc.c
+int             mutex_create(void);
+int             mutex_lock(int);
+int             mutex_unlock(int);
+int             mutex_destroy(int);
+void            mutexinit(void);
+void            mutex_release_process(struct proc*);
+
+// Semaphore functions
+void seminit(void);
+int sem_create(int initial, int maximum);
+int sem_wait(int id);
+int sem_post(int id);
+int sem_destroy(int id);
+
+
 int             cpuid(void);
 void            kexit(int);
 int             kfork(void);
@@ -104,8 +119,7 @@ int             getprocinfo(int index, uint64 addr);
 int             getprocevent(int index, int event_index, uint64 addr);
 void            scheduler(void) __attribute__((noreturn));
 void            sched(void);
-void            sleep_prepare(void*);
-void            sleep(void);
+void            sleep(void*, struct spinlock*);
 void            userinit(void);
 int             kwait(uint64);
 void            wakeup(void*);

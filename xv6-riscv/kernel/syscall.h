@@ -1,3 +1,4 @@
+
 // System call numbers
 #define SYS_fork   1
 #define SYS_exit   2
@@ -29,3 +30,15 @@
 #define SYS_setpriority     26
 #define SYS_setschedpolicy  27
 #define SYS_getschedstats   28
+
+// SmartOS mutex system calls
+#define SYS_mutex_create  29
+#define SYS_mutex_lock    30
+#define SYS_mutex_unlock  31
+#define SYS_mutex_destroy 32
+
+// SEMPHORE
+#define SYS_sem_create 33
+#define SYS_sem_wait   34
+#define SYS_sem_post   35
+#define SYS_sem_destroy 36

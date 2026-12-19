@@ -1,3 +1,4 @@
+
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -80,10 +81,7 @@ sys_pause(void)
       return -1;
     }
 
-    sleep_prepare(&ticks);
-    release(&tickslock);
-    sleep();
-    acquire(&tickslock);
+    sleep(&ticks, &tickslock);
   }
 
   release(&tickslock);
@@ -177,4 +175,87 @@ sys_getschedstats(void)
 
   argaddr(0, &addr);
   return getschedstats(addr);
+}
+
+// SmartOS: create a mutex.
+uint64
+sys_mutex_create(void)
+{
+  return mutex_create();
+}
+
+// SmartOS: acquire a mutex.
+uint64
+sys_mutex_lock(void)
+{
+  int id;
+
+  argint(0, &id);
+  return mutex_lock(id);
+}
+
+// SmartOS: release a mutex.
+uint64
+sys_mutex_unlock(void)
+{
+  int id;
+
+  argint(0, &id);
+  return mutex_unlock(id);
+}
+
+// SmartOS: destroy a mutex.
+uint64
+sys_mutex_destroy(void)
+{
+  int id;
+
+  argint(0, &id);
+  return mutex_destroy(id);
+}
+
+// SmartOS: create a semaphore.
+uint64
+sys_sem_create(void)
+{
+  int initial;
+  int maximum;
+
+  argint(0, &initial);
+  argint(1, &maximum);
+
+  return sem_create(initial, maximum);
+}
+
+// SmartOS: wait on a semaphore.
+uint64
+sys_sem_wait(void)
+{
+  int id;
+
+  argint(0, &id);
+
+  return sem_wait(id);
+}
+
+// SmartOS: post to a semaphore.
+uint64
+sys_sem_post(void)
+{
+  int id;
+
+  argint(0, &id);
+
+  return sem_post(id);
+}
+
+// SmartOS: destroy a semaphore.
+uint64
+sys_sem_destroy(void)
+{
+  int id;
+
+  argint(0, &id);
+
+  return sem_destroy(id);
 }

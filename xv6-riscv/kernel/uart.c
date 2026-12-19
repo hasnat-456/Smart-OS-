@@ -86,10 +86,7 @@ uartwrite(char buf[], int n)
   while (i < n) {
     while (tx_busy != 0) {
       // wait for a UART interrupt to set tx_busy to 0.
-      sleep_prepare(&tx_chan);
-      release(&tx_lock);
-      sleep();
-      acquire(&tx_lock);
+      sleep(&tx_chan, &tx_lock);
     }
     WriteReg(THR, buf[i]);
     i += 1;

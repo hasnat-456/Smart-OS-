@@ -10,6 +10,8 @@ OBJS = \
   $K/uart.o \
   $K/kalloc.o \
   $K/spinlock.o \
+  $K/mutex.o \
+  $K/semaphore.o \
   $K/string.o \
   $K/main.o \
   $K/vm.o \
@@ -159,7 +161,15 @@ UPROGS=\
 	$U/_prioritytest\
 	$U/_priorityhold\
 	$U/_sched\
-	$U/_schedbench
+	$U/_schedbench\
+        $U/_mutextest\
+	$U/_semtest\
+	$U/_prodcon\
+	$U/_readwrite\
+	$U/_dining\
+	$U/_spooler\
+	$U/_banktest\
+	$U/_racetest
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

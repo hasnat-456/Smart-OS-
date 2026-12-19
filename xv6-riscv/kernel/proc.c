@@ -542,8 +542,9 @@ kexit(int status)
   end_op();
   p->cwd = 0;
 
-  // SmartOS: release mutexes held by this exiting process.
+  // SmartOS: release synchronization and resource allocations.
   mutex_release_process(p);
+  resource_release_process(p);
 
   acquire(&wait_lock);
 

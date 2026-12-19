@@ -125,6 +125,17 @@ extern uint64 sys_sem_wait(void);
 extern uint64 sys_sem_post(void);
 extern uint64 sys_sem_destroy(void);
 
+// SmartOS resource manager handlers.
+extern uint64 sys_resource_create(void);
+extern uint64 sys_resource_request(void);
+extern uint64 sys_resource_release(void);
+extern uint64 sys_resource_setmax(void);
+extern uint64 sys_resource_setmode(void);
+extern uint64 sys_resource_detect(void);
+extern uint64 sys_resource_getstate(void);
+extern uint64 sys_resource_safety(void);
+extern uint64 sys_resource_getprocess(void);
+
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
 static uint64 (*syscalls[])(void) = {
@@ -172,6 +183,17 @@ static uint64 (*syscalls[])(void) = {
   [SYS_sem_wait]    = sys_sem_wait,
   [SYS_sem_post]    = sys_sem_post,
   [SYS_sem_destroy] = sys_sem_destroy,
+
+  // SmartOS resource manager.
+  [SYS_resource_create] = sys_resource_create,
+  [SYS_resource_request] = sys_resource_request,
+  [SYS_resource_release] = sys_resource_release,
+  [SYS_resource_setmax] = sys_resource_setmax,
+  [SYS_resource_setmode] = sys_resource_setmode,
+  [SYS_resource_detect] = sys_resource_detect,
+  [SYS_resource_getstate] = sys_resource_getstate,
+  [SYS_resource_safety] = sys_resource_safety,
+  [SYS_resource_getprocess] = sys_resource_getprocess,
 };
 
 void

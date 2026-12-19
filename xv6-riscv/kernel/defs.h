@@ -94,6 +94,19 @@ int sem_wait(int id);
 int sem_post(int id);
 int sem_destroy(int id);
 
+/* SmartOS resource manager */
+void resourceinit(void);
+int resource_create(int total);
+int resource_request(int id, int units);
+int resource_release(int id, int units);
+int resource_setmax(int id, int maximum);
+int resource_setmode(int mode);
+int resource_detect(uint64 addr);
+int resource_getstate(uint64 addr);
+int resource_safety(uint64 addr);
+int resource_getprocess(int slot, uint64 addr);
+void resource_release_process(struct proc *p);
+
 
 int             cpuid(void);
 void            kexit(int);

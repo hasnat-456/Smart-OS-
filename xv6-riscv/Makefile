@@ -12,6 +12,7 @@ OBJS = \
   $K/spinlock.o \
   $K/mutex.o \
   $K/semaphore.o \
+  $K/resource.o \
   $K/string.o \
   $K/main.o \
   $K/vm.o \
@@ -169,7 +170,10 @@ UPROGS=\
 	$U/_dining\
 	$U/_spooler\
 	$U/_banktest\
-	$U/_racetest
+	$U/_racetest\
+	$U/_deadlocktest\
+	$U/_bankerunsafe\
+	$U/_resourcetest
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

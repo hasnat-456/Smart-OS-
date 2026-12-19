@@ -259,3 +259,81 @@ sys_sem_destroy(void)
 
   return sem_destroy(id);
 }
+
+// SmartOS resource manager system calls.
+uint64
+sys_resource_create(void)
+{
+  int total;
+  argint(0, &total);
+  return resource_create(total);
+}
+
+uint64
+sys_resource_request(void)
+{
+  int id, units;
+  argint(0, &id);
+  argint(1, &units);
+  return resource_request(id, units);
+}
+
+uint64
+sys_resource_release(void)
+{
+  int id, units;
+  argint(0, &id);
+  argint(1, &units);
+  return resource_release(id, units);
+}
+
+uint64
+sys_resource_setmax(void)
+{
+  int id, maximum;
+  argint(0, &id);
+  argint(1, &maximum);
+  return resource_setmax(id, maximum);
+}
+
+uint64
+sys_resource_setmode(void)
+{
+  int mode;
+  argint(0, &mode);
+  return resource_setmode(mode);
+}
+
+uint64
+sys_resource_detect(void)
+{
+  uint64 addr;
+  argaddr(0, &addr);
+  return resource_detect(addr);
+}
+
+uint64
+sys_resource_getstate(void)
+{
+  uint64 addr;
+  argaddr(0, &addr);
+  return resource_getstate(addr);
+}
+
+uint64
+sys_resource_safety(void)
+{
+  uint64 addr;
+  argaddr(0, &addr);
+  return resource_safety(addr);
+}
+
+uint64
+sys_resource_getprocess(void)
+{
+  int slot;
+  uint64 addr;
+  argint(0, &slot);
+  argaddr(1, &addr);
+  return resource_getprocess(slot, addr);
+}

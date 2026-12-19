@@ -22,6 +22,7 @@ main()
     procinit();         // process table
     mutexinit();       // SmartOS: initialize kernel mutexes
     seminit();         // SEMPHORE
+    resourceinit();    // SmartOS: resource manager
     trapinit();         // trap vectors
     trapinithart();     // install kernel trap vector
     plicinit();         // set up interrupt controller

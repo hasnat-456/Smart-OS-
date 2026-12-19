@@ -67,3 +67,14 @@ entry("sem_create");
 entry("sem_wait");
 entry("sem_post");
 entry("sem_destroy");
+
+# SmartOS resource manager.
+entry("resource_create");
+entry("resource_request");
+entry("resource_release");
+entry("resource_setmax");
+entry("resource_setmode");
+entry("resource_detect");
+entry("resource_getstate");
+entry("resource_safety");
+entry("resource_getprocess");

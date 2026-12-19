@@ -50,6 +50,21 @@ int sem_wait(int id);
 int sem_post(int id);
 int sem_destroy(int id);
 
+// SmartOS resource manager.
+struct resource_state;
+struct deadlock_info;
+struct banker_safety_info;
+struct resource_process_state;
+int resource_create(int total);
+int resource_request(int id, int units);
+int resource_release(int id, int units);
+int resource_setmax(int id, int maximum);
+int resource_setmode(int mode);
+int resource_detect(struct deadlock_info *info);
+int resource_getstate(struct resource_state *state);
+int resource_safety(struct banker_safety_info *info);
+int resource_getprocess(int slot, struct resource_process_state *info);
+
 // ulib.c
 int stat(const char *, struct stat *);
 char *strcpy(char *, const char *);
